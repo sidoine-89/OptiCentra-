@@ -24,16 +24,16 @@ const LoanCard: React.FC<LoanCardProps> = ({
 }) => {
   return (
     <div
-      className={`p-4 rounded-2xl border transition transform hover:scale-[1.02] ${
+      className={`p-5 rounded-2xl border transition ${
         isBest
-          ? "border-emerald-500 bg-emerald-500/10"
-          : "border-slate-800 bg-[#111827]"
+          ? "border-emerald-500 bg-emerald-500/10 shadow-md shadow-emerald-500/10"
+          : "border-slate-800 bg-[#111827] hover:border-slate-700"
       }`}
     >
       <div className="flex items-center justify-between">
-        <h3 className="text-lg font-bold">{lenderName}</h3>
+        <h3 className="text-lg font-semibold tracking-tight text-white">{lenderName}</h3>
         {isBest && (
-          <span className="text-xs bg-emerald-500 px-2 py-1 rounded text-black font-bold">
+          <span className="text-xs bg-emerald-500 px-2 py-1 rounded text-black font-semibold">
             Best
           </span>
         )}

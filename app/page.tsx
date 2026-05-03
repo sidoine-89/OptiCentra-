@@ -20,12 +20,33 @@ type Lead = {
   email: string;
   phone: string;
   goal: string;
+  selectedLoanGoal: string | null;
   recommendedLender: string;
   strategy: string;
   horizonYears: number;
   plansToRefi: boolean;
   refiYears: number;
   timestamp: string;
+};
+
+type LeadFormGoal =
+  | "lower_monthly"
+  | "lower_closing"
+  | "better_longterm"
+  | "not_sure";
+
+type LeadForm = {
+  fullName: string;
+  email: string;
+  phone: string;
+  goal: LeadFormGoal;
+};
+
+const INITIAL_LEAD_FORM: LeadForm = {
+  fullName: "",
+  email: "",
+  phone: "",
+  goal: "lower_monthly",
 };
 
 function parseMoney(value: string | number | undefined | null): number {
@@ -65,6 +86,68 @@ function deltaSeverity(diff: number, base: number): "red" | "amber" {
   return diff / base > 0.15 ? "red" : "amber";
 }
 
+type RestoredSession = {
+  editableLoans?: ParsedLoan[];
+  confirmedLoans?: number[];
+  strategy?: "longterm" | "monthly" | "cash";
+  horizonYears?: number;
+  refiYears?: number;
+  plansToRefi?: boolean;
+  selectedLoanGoal?: LoanGoal | null;
+};
+
+function parseSavedSession(): RestoredSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const saved = localStorage.getItem("opticentra_session");
+    if (!saved) return null;
+    return JSON.parse(saved) as RestoredSession;
+  } catch (err) {
+    console.error("Failed to load session:", err);
+    return null;
+  }
+}
+
+type LoanGoal = "purchase" | "rate_term" | "cash_out";
+
+const GOAL_OPTIONS: Array<{
+  id: LoanGoal;
+  title: string;
+  description: string;
+}> = [
+  {
+    id: "purchase",
+    title: "I'm buying a home",
+    description:
+      "Compare lender offers before you choose — avoid overpaying on one of the biggest purchases of your life.",
+  },
+  {
+    id: "rate_term",
+    title: "Lower my payment or rate",
+    description:
+      "See if refinancing could reduce your monthly payment, lower your rate, or improve your loan term.",
+  },
+  {
+    id: "cash_out",
+    title: "Get equity or cash out",
+    description:
+      "Explore how much equity you may be able to access while understanding the true cost of the refinance.",
+  },
+];
+
+function goalShortLabel(goal: LoanGoal | null): string {
+  switch (goal) {
+    case "purchase":
+      return "Buying a home";
+    case "rate_term":
+      return "Lower payment or rate";
+    case "cash_out":
+      return "Cash out / equity access";
+    default:
+      return "";
+  }
+}
+
 export default function Home() {
   const [step, setStep] = useState(1);
   const [fileNames, setFileNames] = useState<string[]>([]);
@@ -77,47 +160,46 @@ export default function Home() {
   const [refiYears, setRefiYears] = useState(3);
   const [plansToRefi, setPlansToRefi] = useState(false);
   const [confirmedLoans, setConfirmedLoans] = useState<number[]>([]);
-  const [leadForm, setLeadForm] = useState({
-    fullName: "",
-    email: "",
-    phone: "",
-    goal: "lower_monthly" as
-      | "lower_monthly"
-      | "lower_closing"
-      | "better_longterm"
-      | "not_sure",
-  });
+  const [leadForm, setLeadForm] = useState<LeadForm>(INITIAL_LEAD_FORM);
   const [leadSubmitted, setLeadSubmitted] = useState(false);
   const [showLeadsPanel, setShowLeadsPanel] = useState(false);
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [selectedLoanGoal, setSelectedLoanGoal] = useState<LoanGoal | null>(
+    null
+  );
+  const [showDocEducation, setShowDocEducation] = useState(false);
   const selectedFilesRef = useRef<File[]>([]);
-  const hasHydrated = useRef(false);
+  const uploadSectionRef = useRef<HTMLDivElement>(null);
+  const docEducationRef = useRef<HTMLDivElement>(null);
+  const [hasHydrated, setHasHydrated] = useState(false);
 
-  // LOAD (runs ONCE on page load)
+  // LOAD (runs ONCE on page load).
+  // Hydrating persisted state from localStorage requires effect-scoped setStates:
+  // localStorage does not exist during SSR, so a lazy useState initializer would
+  // create a hydration mismatch. React 18+ batches these setStates into a single
+  // render, so the rule's "cascading renders" concern does not apply here.
   useEffect(() => {
-    const saved = localStorage.getItem("opticentra_session");
-
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-
-        setEditableLoans(parsed.editableLoans || []);
-        setConfirmedLoans(parsed.confirmedLoans || []);
-        setStrategy(parsed.strategy || "longterm");
-        setHorizonYears(parsed.horizonYears || 5);
-        setRefiYears(parsed.refiYears || 3);
-        setPlansToRefi(parsed.plansToRefi || false);
-      } catch (err) {
-        console.error("Failed to load session:", err);
+    const restored = parseSavedSession();
+    if (restored) {
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setEditableLoans(restored.editableLoans || []);
+      setConfirmedLoans(restored.confirmedLoans || []);
+      setStrategy(restored.strategy || "longterm");
+      setHorizonYears(restored.horizonYears || 5);
+      setRefiYears(restored.refiYears || 3);
+      setPlansToRefi(restored.plansToRefi || false);
+      setSelectedLoanGoal(restored.selectedLoanGoal ?? null);
+      if (restored.selectedLoanGoal) {
+        setStep(3);
       }
+      /* eslint-enable react-hooks/set-state-in-effect */
     }
-
-    hasHydrated.current = true;
+    setHasHydrated(true);
   }, []);
 
   // SAVE (auto-sync on change)
   useEffect(() => {
-    if (!hasHydrated.current) return;
+    if (!hasHydrated) return;
 
     const data = {
       editableLoans,
@@ -126,6 +208,7 @@ export default function Home() {
       horizonYears,
       refiYears,
       plansToRefi,
+      selectedLoanGoal,
     };
 
     try {
@@ -134,12 +217,14 @@ export default function Home() {
       console.error("Failed to save session:", err);
     }
   }, [
+    hasHydrated,
     editableLoans,
     confirmedLoans,
     strategy,
     horizonYears,
     refiYears,
     plansToRefi,
+    selectedLoanGoal,
   ]);
 
   const toggleConfirmLoan = (loanId: number) => {
@@ -149,18 +234,8 @@ export default function Home() {
         : [...current, loanId]
     );
   };
-const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.length;
-  useEffect(() => {
-    const seen = localStorage.getItem("seenOnboarding");
-    if (seen) setStep(3);
-  }, []);
-
-  useEffect(() => {
-    if (step === 3) {
-      localStorage.setItem("seenOnboarding", "true");
-    }
-  }, [step]);
-
+  const allLoansConfirmed =
+    loans.length > 0 && confirmedLoans.length === loans.length;
 
   const bestLoanIndex = useMemo(() => {
     if (loans.length === 0) return -1;
@@ -198,9 +273,6 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
   const bestFiveYearCost = bestLoan ? totalCost(bestLoan, horizonYears) : 0;
 
-  const worstFiveYearCost =
-    loans.length > 0 ? Math.max(...loans.map((l) => totalCost(l, horizonYears))) : 0;
-
   const years = plansToRefi ? refiYears : horizonYears;
   const months = years * 12;
 
@@ -211,16 +283,6 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
         ) -
         parseMoney(loans[bestLoanIndex].monthlyPayment) * months
       : 0;
-
-  const highestMonthly =
-    loans.length > 0
-      ? Math.max(...loans.map((l) => parseMoney(l.monthlyPayment)))
-      : 0;
-
-  const bestMonthly = bestLoan ? parseMoney(bestLoan.monthlyPayment) : 0;
-
-  const monthlyDiff =
-    highestMonthly > bestMonthly ? highestMonthly - bestMonthly : 0;
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -330,6 +392,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
       email: leadForm.email,
       phone: leadForm.phone,
       goal: leadForm.goal,
+      selectedLoanGoal,
       recommendedLender: bestLoan.lenderName,
       strategy,
       horizonYears,
@@ -394,34 +457,74 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
   const getRecommendationExplanation = (
     bestLoan: ParsedLoan,
-    comparedLoans: ParsedLoan[]
-  ) => {
+    comparedLoans: ParsedLoan[],
+    goal: LoanGoal | null
+  ): string => {
     if (!bestLoan || comparedLoans.length < 2) return "";
 
+    const horizonCalc = plansToRefi ? refiYears : horizonYears;
     const bestMonthly = parseMoney(bestLoan.monthlyPayment);
     const bestCash = parseMoney(bestLoan.cashToClose);
-    const bestApr = parseMoney(bestLoan.apr);
 
-    const highestMonthly = Math.max(
-      ...comparedLoans.map((loan) => parseMoney(loan.monthlyPayment))
+    const others = comparedLoans.filter(
+      (l) => l.lenderName !== bestLoan.lenderName
     );
 
-    const highestCash = Math.max(
-      ...comparedLoans.map((loan) => parseMoney(loan.cashToClose))
+    const monthlySavingsVsWorst =
+      others.length > 0
+        ? Math.max(...others.map((l) => parseMoney(l.monthlyPayment))) -
+          bestMonthly
+        : 0;
+
+    const minMonthly = Math.min(
+      ...comparedLoans.map((l) => parseMoney(l.monthlyPayment))
+    );
+    const minCash = Math.min(
+      ...comparedLoans.map((l) => parseMoney(l.cashToClose))
     );
 
-    const monthlySavings = highestMonthly - bestMonthly;
-    const cashSavings = highestCash - bestCash;
+    const lowestMonthlyLender = comparedLoans.find(
+      (l) => parseMoney(l.monthlyPayment) === minMonthly
+    )?.lenderName;
+    const lowestCashLender = comparedLoans.find(
+      (l) => parseMoney(l.cashToClose) === minCash
+    )?.lenderName;
 
-    if (strategy === "monthly") {
-      return `${bestLoan.lenderName} is recommended because it provides the lowest monthly payment, saving up to $${monthlySavings.toLocaleString()} per month compared with the highest monthly option.`;
+    const isBestMonthly = bestMonthly === minMonthly;
+    const isBestCash = bestCash === minCash;
+
+    const cashTradeoff = bestCash - minCash;
+
+    if (goal === "rate_term") {
+      const primary = isBestMonthly
+        ? `Based on your goal to lower your monthly payment, ${bestLoan.lenderName} appears stronger because it reduces your estimated monthly cost by up to ${formatMoney(monthlySavingsVsWorst)} versus the highest option.`
+        : `${bestLoan.lenderName} fits your refinance goal by balancing monthly payment, APR, and upfront cost over your ${horizonCalc}-year horizon.`;
+      const tradeoff =
+        !isBestCash && lowestCashLender
+          ? ` Tradeoff: ${lowestCashLender} requires ${formatMoney(cashTradeoff)} less cash to close.`
+          : "";
+      return primary + tradeoff;
     }
 
-    if (strategy === "cash") {
-      return `${bestLoan.lenderName} is recommended because it requires the lowest upfront cash to close, saving up to $${cashSavings.toLocaleString()} at closing compared with the highest cash-to-close option.`;
+    if (goal === "cash_out") {
+      const primary = `Based on your goal to access equity, ${bestLoan.lenderName} balances your cash needs against the long-term cost of the refinance over your ${horizonCalc}-year horizon.`;
+      const tradeoff =
+        !isBestMonthly && lowestMonthlyLender
+          ? ` Tradeoff: ${lowestMonthlyLender} offers a lower monthly payment, but the structure may differ on rate or upfront cost.`
+          : "";
+      return primary + tradeoff;
     }
 
-    return `${bestLoan.lenderName} is recommended because it offers the strongest long-term value across your selected ${plansToRefi ? refiYears : horizonYears}-year scenario, balancing monthly payment, upfront cost, and APR.`;
+    if (goal === "purchase") {
+      const primary = `Based on your goal of buying a home, ${bestLoan.lenderName} offers a strong combination of monthly affordability, upfront cost, and long-term value over your ${horizonCalc}-year horizon.`;
+      const tradeoff =
+        !isBestCash && lowestCashLender
+          ? ` Tradeoff: ${lowestCashLender} requires ${formatMoney(cashTradeoff)} less cash upfront, which may matter if liquidity is tight.`
+          : "";
+      return primary + tradeoff;
+    }
+
+    return `${bestLoan.lenderName} offers the strongest overall match for your selected ${horizonCalc}-year scenario, balancing monthly payment, upfront cost, and APR.`;
   };
 
   const decisionCard = (
@@ -438,7 +541,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
         )}
       </div>
 
-      <h2 className="mt-3 text-2xl font-bold text-white">
+      <h2 className="mt-3 text-2xl font-semibold tracking-tight text-white">
         {bestLoan && allLoansConfirmed
           ? bestLoan.lenderName
           : "Review loans to unlock recommendation"}
@@ -446,7 +549,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
       <p className="mt-2 text-sm text-slate-300">
         {bestLoan && allLoansConfirmed
-          ? getRecommendationExplanation(bestLoan, editableLoans)
+          ? getRecommendationExplanation(bestLoan, editableLoans, selectedLoanGoal)
           : "Confirm all loan estimates to unlock your AI-powered recommendation."}
       </p>
 
@@ -460,7 +563,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
           <button
             onClick={() => setShowMarketplace(true)}
-            className="mt-5 rounded-xl bg-gradient-to-r from-purple-500 to-emerald-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-emerald-500/20 hover:from-purple-400 hover:to-emerald-400"
+            className="mt-5 rounded-xl bg-gradient-to-r from-purple-500 to-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 hover:from-purple-400 hover:to-emerald-400"
           >
             See If You Can Save More
           </button>
@@ -480,20 +583,158 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
   );
 
   const heroBlock = (
-    <div className="rounded-3xl border border-slate-800 bg-[#111827] p-6">
-      <h1 className="text-3xl font-bold text-white text-center">
-        Upload your loan estimate.
-        <br />
-        <span className="bg-gradient-to-r from-blue-400 to-cyan-400 bg-clip-text text-transparent">
-          We&rsquo;ll tell you if you&rsquo;re overpaying.
-        </span>
-      </h1>
+    <div className="relative overflow-hidden rounded-[2rem] border border-white/10 bg-[#0B1220] px-6 py-8 md:px-10 md:py-12">
+      <div className="absolute right-0 top-0 h-72 w-72 rounded-full bg-cyan-500/10 blur-3xl" />
+      <div className="absolute bottom-0 left-1/3 h-72 w-72 rounded-full bg-emerald-500/10 blur-3xl" />
 
-      <p className="text-center text-slate-400 mt-3">
-        Compare multiple lenders instantly using AI &mdash; beyond APR.
-      </p>
+      <div className="relative grid gap-8 md:grid-cols-[1.15fr_0.85fr] md:items-center">
+        <div>
+          <div className="mb-5 inline-flex items-center rounded-full border border-cyan-400/20 bg-cyan-400/10 px-3 py-1 text-xs font-medium text-cyan-300">
+            AI mortgage decision engine
+          </div>
+
+          <h1 className="max-w-3xl text-3xl font-medium leading-snug tracking-tight text-white md:text-4xl">
+            Know which mortgage offer is really better
+            <span className="block text-slate-400">before you commit.</span>
+          </h1>
+
+          <p className="mt-5 max-w-2xl text-base leading-7 text-slate-400">
+            Upload your Loan Estimates or quotes. OptiCentra compares monthly payment,
+            cash to close, APR, and projected cost so you can make a confident decision.
+          </p>
+
+          <div className="mt-7 flex flex-col gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={() =>
+                uploadSectionRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                })
+              }
+              className="rounded-full bg-emerald-400 px-6 py-3 text-sm font-medium text-slate-950 transition hover:bg-emerald-300"
+            >
+              Start comparison
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDocEducation(true);
+                requestAnimationFrame(() => {
+                  docEducationRef.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                });
+              }}
+              className="rounded-full border border-white/10 px-6 py-3 text-sm font-medium text-slate-300 transition hover:bg-white/5"
+            >
+              What can I upload?
+            </button>
+          </div>
+
+          <p className="mt-5 text-xs text-slate-500">
+            AI-powered analysis. No lender bias. Your numbers, clearly explained.
+          </p>
+        </div>
+
+        <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 shadow-2xl shadow-black/30">
+          <div className="mb-4 flex items-center justify-between">
+            <p className="text-sm font-medium text-white">What OptiCentra compares</p>
+            <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-xs text-emerald-300">
+              Unbiased
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {[
+              {
+                icon: "💳",
+                title: "Monthly payment",
+                desc: "Affordability impact",
+              },
+              {
+                icon: "💰",
+                title: "Cash to close",
+                desc: "Upfront cost pressure",
+              },
+              {
+                icon: "📊",
+                title: "APR & rate",
+                desc: "Pricing clarity",
+              },
+              {
+                icon: "📈",
+                title: "Projected cost",
+                desc: "True long-term picture",
+              },
+            ].map((item) => (
+              <div
+                key={item.title}
+                className="flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-950/50 p-4"
+              >
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/5 text-sm">
+                  {item.icon}
+                </div>
+
+                <div>
+                  <p className="text-sm font-medium text-slate-100">{item.title}</p>
+                  <p className="mt-1 text-xs text-slate-500">{item.desc}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="relative mt-8 grid grid-cols-2 gap-3 md:mt-10 md:grid-cols-4 md:gap-4">
+        {[
+          {
+            icon: "🔒",
+            title: "Your data is private",
+            desc: "Secure, encrypted, never sold",
+          },
+          {
+            icon: "⚖️",
+            title: "Unbiased comparisons",
+            desc: "We don’t play favorites",
+          },
+          {
+            icon: "🤖",
+            title: "AI-powered insights",
+            desc: "Beyond APR analysis",
+          },
+          {
+            icon: "🧠",
+            title: "Decisions you can trust",
+            desc: "Clear and transparent",
+          },
+        ].map((item) => (
+          <div
+            key={item.title}
+            className="flex items-start gap-2 rounded-xl border border-white/10 bg-white/[0.02] p-3 md:gap-3 md:p-4"
+          >
+            <div className="text-base md:text-lg">{item.icon}</div>
+
+            <div>
+              <p className="text-xs font-medium text-white">{item.title}</p>
+              <p className="text-[11px] leading-snug text-slate-500">{item.desc}</p>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
+
+  if (!hasHydrated) {
+    return (
+      <main className="min-h-screen bg-[#0B1220] text-white">
+        <div className="mx-auto max-w-7xl px-4 py-8">
+          <p className="text-slate-400">Loading OptiCentra...</p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#0B1220] px-4 py-6 text-white">
@@ -502,12 +743,12 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
       <header className="sticky top-0 z-50 -mx-4 mb-6 border-b border-slate-800 bg-[#0B1220]/90 px-4 py-4 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between">
           <div>
-            <p className="text-lg font-bold">OptiCentra</p>
+            <p className="text-lg font-semibold tracking-tight">OptiCentra</p>
             <p className="text-xs text-slate-500">AI Mortgage Intelligence</p>
           </div>
 
           <div className="flex gap-4">
-            <label className="cursor-pointer rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-black hover:bg-emerald-400">
+            <label className="cursor-pointer rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-black hover:bg-emerald-400">
               Add Loan
               <input
                 type="file"
@@ -529,13 +770,15 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
             <button
               onClick={() => {
-                localStorage.removeItem("seenOnboarding");
                 setStep(1);
                 setLoans([]);
                 setEditableLoans([]);
                 selectedFilesRef.current = [];
                 setFileNames([]);
                 setConfirmedLoans([]);
+                setLeadSubmitted(false);
+                setLeadForm(INITIAL_LEAD_FORM);
+                setShowMarketplace(false);
               }}
               className="rounded-xl border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
             >
@@ -553,36 +796,59 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
       </header>
 
       {step === 1 && (
-        <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
-          <h1 className="text-3xl font-bold mb-4">Welcome to OptiCentra</h1>
-          <p className="text-slate-400 max-w-md">
-            Compare mortgage loan estimates instantly and find the best financial option.
+        <div className="flex min-h-[70vh] flex-col items-center justify-center px-4 text-center">
+          <p className="text-xs uppercase tracking-wide text-emerald-400">
+            Welcome to OptiCentra
+          </p>
+          <h1 className="mt-4 text-3xl md:text-4xl font-semibold tracking-tight text-white leading-relaxed">
+            What are you trying to do today?
+          </h1>
+          <p className="mt-3 max-w-md text-slate-400 leading-relaxed">
+            Choose your situation so we can guide your comparison.
           </p>
 
-          <button
-            onClick={() => setStep(2)}
-            className="mt-6 rounded-xl bg-emerald-500 px-6 py-3 font-semibold text-black"
-          >
-            Get Started
-          </button>
+          <div className="mt-10 grid w-full max-w-4xl gap-4 md:grid-cols-3">
+            {GOAL_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                onClick={() => {
+                  setSelectedLoanGoal(option.id);
+                  setStep(2);
+                }}
+                className="rounded-2xl border border-slate-800 bg-[#111827] p-6 text-left transition hover:border-emerald-500/50 hover:bg-emerald-500/5 hover:shadow-md hover:shadow-emerald-500/10"
+              >
+                <p className="text-base font-semibold text-white">
+                  {option.title}
+                </p>
+                <p className="mt-3 text-sm text-slate-400 leading-relaxed">
+                  {option.description}
+                </p>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
       {step === 2 && (
-        <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
-          <h2 className="text-2xl font-bold mb-4">How it works</h2>
-
-          <div className="space-y-3 text-slate-400">
-            <p>1. Upload your loan estimates</p>
-            <p>2. We analyze rates, APR, and costs</p>
-            <p>3. Get the best recommendation instantly</p>
-          </div>
+        <div className="flex min-h-[60vh] flex-col items-center justify-center px-4 text-center">
+          {selectedLoanGoal && (
+            <p className="text-xs uppercase tracking-wide text-emerald-400">
+              {goalShortLabel(selectedLoanGoal)}
+            </p>
+          )}
+          <h1 className="mt-4 text-3xl md:text-4xl font-semibold tracking-tight text-white leading-relaxed">
+            Great &mdash; let&rsquo;s compare your options
+          </h1>
+          <p className="mt-4 max-w-md text-slate-400 leading-relaxed">
+            Upload your Loan Estimate or Loan Quote so OptiCentra can compare
+            your options.
+          </p>
 
           <button
             onClick={() => setStep(3)}
-            className="mt-6 rounded-xl bg-emerald-500 px-6 py-3 font-semibold text-black"
+            className="mt-10 rounded-xl bg-gradient-to-r from-purple-500 to-emerald-500 px-8 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 hover:from-purple-400 hover:to-emerald-400"
           >
-            Continue
+            Continue to Upload
           </button>
         </div>
       )}
@@ -602,14 +868,79 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
             {decisionCard}
           </>
         )}
-       <div className="rounded-2xl border border-slate-800 bg-[#111827] p-6 text-center">
+        {/* DOC EDUCATION (collapsible) */}
+        <div ref={docEducationRef} className="rounded-2xl border border-slate-800 bg-[#111827] p-6">
+          <button
+            type="button"
+            onClick={() => setShowDocEducation((v) => !v)}
+            className="flex w-full items-center justify-between text-left"
+            aria-expanded={showDocEducation}
+          >
+            <div>
+              <p className="text-xs uppercase tracking-wide text-cyan-400">
+                Not sure what to upload?
+              </p>
+              <p className="mt-1 text-base font-semibold text-white">
+                Loan Estimate vs. Loan Quote
+              </p>
+            </div>
+            <span className="ml-4 text-xl text-slate-400 transition">
+              {showDocEducation ? "−" : "+"}
+            </span>
+          </button>
 
-      <p className="text-sm text-slate-400 mb-3">
-        Upload up to 3 loan estimates (PDF)
+          {showDocEducation && (
+            <div className="mt-6 grid gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5">
+                <p className="text-sm font-semibold text-white">
+                  Loan Estimate
+                </p>
+                <p className="mt-2 text-xs text-slate-400 leading-relaxed">
+                  A standardized 3-page document required by federal law
+                  (TRID/RESPA). Lenders provide it within 3 business days of
+                  your application. Because the format is the same everywhere,
+                  it&rsquo;s the easiest document to compare across lenders.
+                </p>
+                <p className="mt-4 text-xs uppercase tracking-wide text-slate-500">
+                  Usually contains
+                </p>
+                <ul className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-slate-400">
+                  <li>• Loan amount</li>
+                  <li>• Interest rate</li>
+                  <li>• APR</li>
+                  <li>• Monthly payment</li>
+                  <li>• Closing costs</li>
+                  <li>• Cash to close</li>
+                  <li>• Total interest</li>
+                  <li>• 5-year cost projection</li>
+                </ul>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5">
+                <p className="text-sm font-semibold text-white">Loan Quote</p>
+                <p className="mt-2 text-xs text-slate-400 leading-relaxed">
+                  An informal estimate, often generated before a full
+                  application. It uses early inputs like your credit score
+                  range, purchase price, loan amount, and property value.
+                  It&rsquo;s useful for ballpark numbers, but figures may
+                  shift after full underwriting.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+       <div ref={uploadSectionRef} className="rounded-2xl border border-slate-800 bg-[#111827] p-6 text-center">
+
+      <p className="text-base font-semibold text-white">
+        Upload a Loan Estimate or Loan Quote
+      </p>
+      <p className="mt-2 text-sm text-slate-400 leading-relaxed">
+        OptiCentra will extract the key numbers and compare your options side by side.
       </p>
 
       <label
-        className={`block cursor-pointer rounded-xl border border-dashed p-8 transition
+        className={`mt-5 block cursor-pointer rounded-xl border border-dashed p-8 transition
           ${isDragging ? "border-emerald-400 bg-emerald-500/10" : "border-slate-600 hover:border-emerald-400"}
         `}
         onDragOver={(e) => {
@@ -682,7 +1013,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
         <button
           type="button"
           onClick={() => setPlansToRefi(!plansToRefi)}
-          className={`rounded-xl px-4 py-2 text-sm font-bold ${
+          className={`rounded-xl px-4 py-2 text-sm font-semibold ${
             plansToRefi
               ? "bg-emerald-500 text-black"
               : "border border-slate-700 text-slate-400"
@@ -734,7 +1065,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
               Recommendation Locked
             </p>
 
-            <h3 className="mt-2 text-2xl font-bold text-amber-200">
+            <h3 className="mt-2 text-2xl font-semibold tracking-tight text-amber-200">
               Confirm extracted details to unlock recommendation
             </h3>
 
@@ -744,7 +1075,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
             </p>
             <button
   onClick={() => setConfirmedLoans(loans.map((loan) => loan.id))}
-  className="mt-5 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-black hover:bg-emerald-400"
+  className="mt-5 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-black hover:bg-emerald-400"
 >
   Confirm All Extracted Details
 </button>
@@ -785,7 +1116,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
             {leadSubmitted ? (
               <>
-                <h3 className="mt-2 text-2xl font-bold">Request received.</h3>
+                <h3 className="mt-2 text-2xl font-semibold tracking-tight">Request received.</h3>
                 <p className="mt-2 max-w-2xl text-sm text-slate-300">
                   OptiCentra will use your loan comparison to identify
                   better-fit lender options.
@@ -793,7 +1124,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
               </>
             ) : (
               <>
-                <h3 className="mt-2 text-2xl font-bold">
+                <h3 className="mt-2 text-2xl font-semibold tracking-tight">
                   Tell us where to send better offers
                 </h3>
                 <p className="mt-2 max-w-2xl text-sm text-slate-400">
@@ -856,7 +1187,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
                         onChange={(e) =>
                           setLeadForm({
                             ...leadForm,
-                            goal: e.target.value as typeof leadForm.goal,
+                            goal: e.target.value as LeadFormGoal,
                           })
                         }
                         className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0B1220] px-4 py-3 text-sm text-white outline-none focus:border-emerald-500"
@@ -875,7 +1206,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
 
                   <button
                     type="submit"
-                    className="rounded-xl bg-emerald-500 px-6 py-3 text-sm font-bold text-black hover:bg-emerald-400"
+                    className="rounded-xl bg-emerald-500 px-6 py-3 text-sm font-semibold text-black hover:bg-emerald-400"
                   >
                     Submit Request
                   </button>
@@ -943,7 +1274,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
               <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">
                 Visual Insight
               </p>
-              <h3 className="mt-2 text-2xl font-bold">{horizonYears}-Year Cost Comparison</h3>
+              <h3 className="mt-2 text-2xl font-semibold tracking-tight">{horizonYears}-Year Cost Comparison</h3>
               <p className="mt-2 text-sm text-slate-400">
                 Lower bars represent stronger long-term value.
               </p>
@@ -1157,7 +1488,7 @@ const allLoansConfirmed = loans.length > 0 && confirmedLoans.length === loans.le
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
               <div className="max-h-[80vh] w-full max-w-2xl overflow-auto rounded-2xl border border-slate-700 bg-[#111827] p-5">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-bold text-white">
+                  <p className="text-sm font-semibold text-white">
                     Leads ({leads.length})
                   </p>
                   <div className="flex gap-2">
